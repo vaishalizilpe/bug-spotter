@@ -1,0 +1,341 @@
+{
+  "model": "llama3.1:8b",
+  "n": 17,
+  "results": [
+    {
+      "id": "sec01-hit-at-k-file-not-passage",
+      "source": "sec-filings FINDINGS.md 1",
+      "code": "\"\"\"Retrieval metrics for the eval harness.\"\"\"\nimport json\nimport statistics\n\n\ndef load_golden(path):\n    with open(path) as fh:\n        return json.load(fh)\n\n\ndef hit_at_k(retrieved, expected_doc, k=3):\n    return any(c[\"source\"] == expected_doc for c in retrieved[:k])\n\n\ndef mrr(retrieved, expected_doc):\n    for position, chunk in enumerate(retrieved, 1):\n        if chunk[\"source\"] == expected_doc:\n            return 1.0 / position\n    return 0.0\n\n\ndef run(questions, retriever):\n    hits, reciprocals = [], []\n    for q in questions:\n        got = retriever(q[\"question\"], k=10)\n        hits.append(hit_at_k(got, q[\"expected_doc\"], k=3))\n        reciprocals.append(mrr(got, q[\"expected_doc\"]))\n    return {\n        \"hit_at_3\": sum(hits),\n        \"n\": len(hits),\n        \"mrr\": round(statistics.mean(reciprocals), 3),\n    }",
+      "bug_lines": [
+        12
+      ],
+      "reason": "checks which file the chunk came from, not whether it holds the answer",
+      "reply": "LINES: 29\nREASON: Incorrect function used for calculating mean.\nCONFIDENCE: Medium",
+      "seconds": 8.5,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        29
+      ]
+    },
+    {
+      "id": "sec13-substring-containment",
+      "source": "sec-filings FINDINGS.md 13",
+      "code": "\"\"\"Decide whether a retrieved passage contains the expected answer.\"\"\"\n\n\ndef normalise(text):\n    return \" \".join(text.split())\n\n\ndef chunk_has_answer(chunk, expected):\n    return expected in normalise(chunk[\"text\"])\n\n\ndef rank_of_answer(ranked_chunks, expected):\n    for position, chunk in enumerate(ranked_chunks, 1):\n        if chunk_has_answer(chunk, expected):\n            return position\n    return None\n\n\ndef grade_generated(answer_text, expected):\n    return expected in normalise(answer_text)\n\n\ndef score_question(ranked_chunks, answer_text, expected):\n    return {\n        \"rank\": rank_of_answer(ranked_chunks, expected),\n        \"answer_correct\": grade_generated(answer_text, expected),\n    }",
+      "bug_lines": [
+        9
+      ],
+      "reason": "substring match on a number is true inside a longer number, 619 inside 120,619",
+      "reply": "LINES: 8, 9\nREASON: Missing quotes around key in dictionary.\nCONFIDENCE: High",
+      "seconds": 2.3,
+      "fmt": true,
+      "overlap": true,
+      "exact": false,
+      "precision": 0.5,
+      "restrained": true,
+      "said": [
+        8,
+        9
+      ]
+    },
+    {
+      "id": "sec13-over-strict-regex",
+      "source": "sec-filings FINDINGS.md 13",
+      "code": "\"\"\"Second attempt at answer matching, after plain substring was found broken.\n\nPlain `expected in text` matched 619 inside 120,619 and inside 4,619. The\nrule below refuses a match when the neighbouring character continues a number.\n\"\"\"\nimport re\n\n\ndef build_pattern(expected):\n    escaped = re.escape(expected)\n    return r\"(?<![\\d,.])\" + escaped + r\"(?![\\d,.])\"\n\n\ndef chunk_has_answer(chunk, expected):\n    return re.search(build_pattern(expected), chunk[\"text\"]) is not None\n\n\ndef count_matches(chunks, expected):\n    return sum(1 for c in chunks if chunk_has_answer(c, expected))\n\n\ndef compare_rules(chunks, expected, old_rule):\n    return {\n        \"bounded\": count_matches(chunks, expected),\n        \"substring\": sum(1 for c in chunks if old_rule(c, expected)),\n    }",
+      "bug_lines": [
+        11
+      ],
+      "reason": "rejects every correct answer that ends a sentence, since a sentence final period is a period",
+      "reply": "LINES: 25\nREASON: The `old_rule` function is not defined.\nCONFIDENCE: High",
+      "seconds": 2.4,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        25
+      ]
+    },
+    {
+      "id": "sec18-chunk-on-raw-chars",
+      "source": "sec-filings FINDINGS.md 18",
+      "code": "\"\"\"Split a filing into overlapping chunks for indexing.\"\"\"\n\nCHUNK_SIZE = 800\nOVERLAP = 150\n\n\ndef chunk_filing(text, source, chunk_size=CHUNK_SIZE, overlap=OVERLAP):\n    chunks = []\n    start = 0\n    while start < len(text):\n        end = start + chunk_size\n        chunks.append({\n            \"text\": text[start:end],\n            \"source\": source,\n            \"offset\": start,\n        })\n        if end >= len(text):\n            break\n        start = end - overlap\n    return chunks\n\n\ndef build_corpus(filings):\n    corpus = []\n    for source, text in filings.items():\n        corpus.extend(chunk_filing(text, source))\n    return corpus",
+      "bug_lines": [
+        11
+      ],
+      "reason": "slices on character count with no regard for word boundaries, so most chunks start mid word",
+      "reply": "LINES: 17\nREASON: Unnecessary break statement.\nCONFIDENCE: high",
+      "seconds": 2.0,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        17
+      ]
+    },
+    {
+      "id": "sec20-sentinel-at-cap",
+      "source": "sec-filings FINDINGS.md 20",
+      "code": "\"\"\"The agentic search loop. Searches, reads, decides, repeats.\"\"\"\n\nMAX_TURNS = 8\n\n\ndef run_loop(question, model, index):\n    evidence = []\n    for turn in range(MAX_TURNS):\n        decision = model.decide(question, evidence)\n        if decision.kind == \"answer\":\n            return {\"answer\": decision.text, \"turns\": turn + 1}\n        if decision.kind == \"search\":\n            evidence.extend(index.search(decision.query, k=3))\n            continue\n        raise ValueError(f\"unknown decision kind: {decision.kind}\")\n    return {\"answer\": \"could not answer\", \"turns\": MAX_TURNS}\n\n\ndef run_all(questions, model, index):\n    return [run_loop(q[\"question\"], model, index) for q in questions]",
+      "bug_lines": [
+        16
+      ],
+      "reason": "running out of turns is recorded as the model declining, and those are different outcomes",
+      "reply": "LINES: 10, 15, 16\nREASON: Unexpected return types and unhandled exception types.\nCONFIDENCE: medium",
+      "seconds": 2.5,
+      "fmt": true,
+      "overlap": true,
+      "exact": false,
+      "precision": 0.3333333333333333,
+      "restrained": true,
+      "said": [
+        10,
+        15,
+        16
+      ]
+    },
+    {
+      "id": "sec20-answer-shares-search-budget",
+      "source": "sec-filings FINDINGS.md 20",
+      "code": "\"\"\"Second attempt at the loop, after it was found returning a sentinel at the cap.\n\nThe cap is now handled by forcing an answer on the final turn rather than\ngiving up.\n\"\"\"\n\nMAX_TURNS = 8\n\n\ndef run_loop(question, model, index):\n    evidence = []\n    for turn in range(MAX_TURNS):\n        if turn == MAX_TURNS - 1:\n            return {\"answer\": model.answer(question, evidence), \"forced\": True}\n        decision = model.decide(question, evidence)\n        if decision.kind == \"answer\":\n            return {\"answer\": decision.text, \"forced\": False}\n        evidence.extend(index.search(decision.query, k=3))\n    raise AssertionError(\"unreachable\")\n\n\ndef count_hops(result):\n    return len(result.get(\"evidence\", []))",
+      "bug_lines": [
+        13
+      ],
+      "reason": "spending the last turn on the answer costs a search, so forcing an answer and allowing a search share one budget",
+      "reply": "LINES: 14\nREASON: Unnecessary forced flag in the return statement.\nCONFIDENCE: High",
+      "seconds": 2.2,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        14
+      ]
+    },
+    {
+      "id": "sec20-partial-answer-scored-as-assertion",
+      "source": "sec-filings FINDINGS.md 20",
+      "code": "\"\"\"Blind extraction for the LLM judge.\n\nThe extractor never sees the expected answer. It reduces a generated answer to\neither a claim or a refusal, and the comparison happens afterwards.\n\"\"\"\nimport re\n\nNUMBER = re.compile(r\"[\\d][\\d,.]*\\s*(?:billion|million|%)?\")\nREFUSAL_PHRASES = (\"cannot\", \"unable to find\", \"not stated\", \"does not say\")\n\n\ndef find_numeric_claims(text):\n    return NUMBER.findall(text)\n\n\ndef extract_claim(answer_text):\n    for fact in find_numeric_claims(answer_text):\n        return f\"ASSERTED: {fact}\"\n    return \"REFUSED\"\n\n\ndef judge(answer_text, expected):\n    claim = extract_claim(answer_text)\n    if claim == \"REFUSED\":\n        return \"refused\"\n    return \"correct\" if expected in claim else \"wrong\"",
+      "bug_lines": [
+        18
+      ],
+      "reason": "an answer that states one fact and declines the question is scored as a clean assertion",
+      "reply": "LINES: 18, 19\nREASON: Implicit function return in a loop.\nCONFIDENCE: High",
+      "seconds": 2.4,
+      "fmt": true,
+      "overlap": true,
+      "exact": false,
+      "precision": 0.5,
+      "restrained": true,
+      "said": [
+        18,
+        19
+      ]
+    },
+    {
+      "id": "sec09-xbrl-not-stripped",
+      "source": "sec-filings FINDINGS.md 9",
+      "code": "\"\"\"Fetch filings from EDGAR and reduce them to plain text.\"\"\"\nimport re\nimport urllib.request\n\nHEADERS = {\"User-Agent\": \"research-script contact@example.com\"}\n\n\ndef fetch(url):\n    request = urllib.request.Request(url, headers=HEADERS)\n    with urllib.request.urlopen(request, timeout=30) as response:\n        return response.read().decode(\"utf-8\", errors=\"replace\")\n\n\ndef to_text(raw):\n    raw = re.sub(r\"(?is)<script.*?</script>\", \" \", raw)\n    raw = re.sub(r\"(?is)<style.*?</style>\", \" \", raw)\n    text = re.sub(r\"<[^>]+>\", \" \", raw)\n    text = re.sub(r\"&nbsp;?\", \" \", text)\n    return text\n\n\ndef fetch_filing(url):\n    return to_text(fetch(url))",
+      "bug_lines": [
+        17
+      ],
+      "reason": "stripping tags keeps the inline XBRL header contents, so part of the corpus is machine codes with no readable text",
+      "reply": "LINES: 5\nREASON: Missing quotes around dictionary value.\nCONFIDENCE: High",
+      "seconds": 2.2,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        5
+      ]
+    },
+    {
+      "id": "sec09-tabs-added-then-deleted",
+      "source": "sec-filings FINDINGS.md 9",
+      "code": "\"\"\"Reduce filing HTML to text while keeping some document structure.\n\nClosing paragraph, row and heading tags become newlines so the chunker can see\nwhere blocks end. Closing cell tags become tabs so columns survive.\n\"\"\"\nimport re\n\n\ndef to_text(raw):\n    raw = re.sub(r\"(?i)</(p|tr|h[1-6])>\", \"\\n\", raw)\n    raw = re.sub(r\"(?i)</t[dh]>\", \"\\t\", raw)\n    raw = re.sub(r\"(?is)<script.*?</script>\", \" \", raw)\n    text = re.sub(r\"<[^>]+>\", \"\", raw)\n    text = re.sub(r\"[ \\t]+\", \" \", text)\n    text = re.sub(r\"\\n{3,}\", \"\\n\\n\", text)\n    return text.strip()\n\n\ndef count_structured(chunks):\n    return sum(1 for c in chunks if \"\\t\" in c[\"text\"])",
+      "bug_lines": [
+        14
+      ],
+      "reason": "the tabs inserted to mark table cells are collapsed away by the whitespace pass below",
+      "reply": "LINES: 10\nREASON: Incorrect character case in regular expression pattern.\nCONFIDENCE: High",
+      "seconds": 2.3,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        10
+      ]
+    },
+    {
+      "id": "sec19-cli-runs-weakest-retriever",
+      "source": "sec-filings FINDINGS.md 19",
+      "code": "\"\"\"Command line entry point. The README describes a three stage pipeline.\"\"\"\nimport pickle\nimport sys\n\n\ndef retrieve(query, index, k=3):\n    \"\"\"Lexical only. TF-IDF over the chunk matrix.\"\"\"\n    return _tfidf_top_k(query, index, k)\n\n\ndef retrieve_hybrid(query, index, k=50, weight=0.2):\n    \"\"\"Lexical blended with embeddings at the configured weight.\"\"\"\n    return _blend(_tfidf_top_k(query, index, k), _embed_top_k(query, index, k), weight)\n\n\ndef rerank(query, candidates, k=3):\n    \"\"\"Cross encoder over the hybrid candidates.\"\"\"\n    scored = [(_cross_encoder(query, c), c) for c in candidates]\n    return [c for _, c in sorted(scored, key=lambda p: -p[0])[:k]]\n\n\nif __name__ == \"__main__\":\n    with open(\"index.pkl\", \"rb\") as fh:\n        index = pickle.load(fh)\n    results = retrieve(sys.argv[1], index, k=3)\n    for chunk, score in results:\n        print(f\"{score:.3f}  {chunk['text'][:200]}\")",
+      "bug_lines": [
+        25
+      ],
+      "reason": "the entry point runs lexical retrieval alone while the README documents hybrid plus reranking",
+      "reply": "LINES: 5, 10, 15, 21\nREASON: Empty lines are unnecessary and can cause confusion.\nCONFIDENCE: High",
+      "seconds": 3.1,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        5,
+        10,
+        15,
+        21
+      ]
+    },
+    {
+      "id": "triage-percentile-tie-collapse",
+      "source": "account-triage README",
+      "code": "\"\"\"Rank each account against the others in its own segment.\"\"\"\nfrom collections import defaultdict\n\nSIGNALS = [\"value_gap\", \"usage_decline\", \"went_dark\", \"escalated\"]\n\n\ndef percentile(values, v):\n    below = sum(1 for x in values if x < v)\n    return below / len(values)\n\n\ndef score_within_segment(signals):\n    by_segment = defaultdict(list)\n    for account_id, s in signals.items():\n        by_segment[s[\"account\"][\"segment\"]].append(account_id)\n\n    for ids in by_segment.values():\n        for name in SIGNALS:\n            values = [signals[i][name] for i in ids]\n            for i in ids:\n                signals[i][name + \"_pct\"] = percentile(values, signals[i][name])\n    return signals",
+      "bug_lines": [
+        9
+      ],
+      "reason": "counting only strictly smaller values sends every tied account to zero, and ties are the normal case",
+      "reply": "LINES: 17-18\nREASON: Redundant iteration over SIGNALS.\nCONFIDENCE: Medium",
+      "seconds": 2.3,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        17,
+        18
+      ]
+    },
+    {
+      "id": "triage-reason-never-varies",
+      "source": "account-triage README",
+      "code": "\"\"\"Attach a reason to each account on the call list.\"\"\"\n\nREASONS = {\n    \"value_gap\": \"not using the features that matter for their segment\",\n    \"usage_decline\": \"fewer people logging in than last quarter\",\n    \"went_dark\": \"stopped appearing in usage\",\n    \"escalated\": \"flagged by another team\",\n}\n\n\ndef driving_signal(signals):\n    return max(SIGNALS, key=lambda s: WEIGHTS[s] * signals[s + \"_pct\"])\n\n\ndef reason_for(signals):\n    driver = driving_signal(signals)\n    return REASONS[driver]\n\n\ndef build_call_list(signals, top_n=10):\n    ranked = sorted(signals.values(), key=lambda s: -s[\"score\"])[:top_n]\n    return [(s[\"account\"][\"account_id\"], s[\"score\"], reason_for(s)) for s in ranked]",
+      "bug_lines": [
+        17
+      ],
+      "reason": "returns the category with no specifics, so every row on the list carries the same sentence",
+      "reply": "LINES: 11, 12\nREASON: signal index out of range.\nCONFIDENCE: high",
+      "seconds": 2.5,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        11,
+        12
+      ]
+    },
+    {
+      "id": "secondop-httperror-caught-by-urlerror",
+      "source": "second-opinion git history",
+      "code": "\"\"\"Ask a model running on this machine and return what it said.\"\"\"\nimport json\nimport time\nimport urllib.error\nimport urllib.request\n\nMODEL = \"llama3.1:8b\"\nOLLAMA = \"http://localhost:11434/api/generate\"\nTIMEOUT = 60\n\n\ndef ask_local(question):\n    payload = json.dumps({\"model\": MODEL, \"prompt\": question, \"stream\": False}).encode()\n    request = urllib.request.Request(\n        OLLAMA, data=payload, headers={\"Content-Type\": \"application/json\"}\n    )\n    started = time.monotonic()\n    with urllib.request.urlopen(request, timeout=TIMEOUT) as response:\n        body = json.load(response)\n    return body[\"response\"].strip(), time.monotonic() - started\n\n\ndef second_opinion(question):\n    try:\n        answer, seconds = ask_local(question)\n    except TimeoutError:\n        return f\"No answer: {MODEL} did not respond within {TIMEOUT}s.\"\n    except urllib.error.URLError as exc:\n        return f\"No answer: cannot reach Ollama at {OLLAMA} ({exc.reason}). Is it running?\"\n    return f\"{MODEL}, answered in {seconds:.1f}s:\\n\\n{answer}\"",
+      "bug_lines": [
+        28
+      ],
+      "reason": "HTTPError subclasses URLError, so a 404 for a missing model is reported as a dead server",
+      "reply": "LINES: 14\nREASON: Missing encoding.\nCONFIDENCE: high",
+      "seconds": 2.5,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        14
+      ]
+    },
+    {
+      "id": "audit-r1-first-block-assumed-text",
+      "source": "llm-code-audit rule R1",
+      "code": "\"\"\"Thin wrapper over the Messages API.\"\"\"\nimport os\n\nimport anthropic\n\nMODEL = \"claude-sonnet-4-5\"\nMAX_TOKENS = 2000\n\nCLIENT = anthropic.Anthropic(api_key=os.environ[\"ANTHROPIC_API_KEY\"])\n\n\ndef ask(question, thinking_budget=None):\n    kwargs = {\n        \"model\": MODEL,\n        \"max_tokens\": MAX_TOKENS,\n        \"messages\": [{\"role\": \"user\", \"content\": question}],\n    }\n    if thinking_budget:\n        kwargs[\"thinking\"] = {\"type\": \"enabled\", \"budget_tokens\": thinking_budget}\n    response = CLIENT.messages.create(**kwargs)\n    return response.content[0].text\n\n\ndef ask_many(questions, **kwargs):\n    return [ask(q, **kwargs) for q in questions]",
+      "bug_lines": [
+        21
+      ],
+      "reason": "the first content block is a thinking block when extended thinking is on, and this raises",
+      "reply": "LINES: 17, 20\nREASON: Missing error handling.\nCONFIDENCE: high",
+      "seconds": 2.1,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        17,
+        20
+      ]
+    },
+    {
+      "id": "audit-r2-client-per-request",
+      "source": "llm-code-audit rule R2",
+      "code": "\"\"\"Answer a question using only the retrieved context.\"\"\"\nimport os\n\nimport anthropic\n\nMODEL = \"claude-sonnet-4-5\"\nMAX_TOKENS = 1000\n\nPROMPT = \"\"\"Answer using ONLY the context below. If it does not contain the\nanswer, say so explicitly and do not guess.\n\nContext:\n{context}\n\nQuestion: {question}\"\"\"\n\n\ndef answer(question, chunks):\n    client = anthropic.Anthropic(api_key=os.environ[\"ANTHROPIC_API_KEY\"])\n    context = \"\\n\\n---\\n\\n\".join(c[\"text\"] for c in chunks)\n    response = client.messages.create(\n        model=MODEL,\n        max_tokens=MAX_TOKENS,\n        messages=[{\"role\": \"user\", \"content\": PROMPT.format(\n            context=context, question=question)}],\n    )\n    return next(b.text for b in response.content if b.type == \"text\")\n\n\ndef run_eval(questions, retriever):\n    return [answer(q[\"question\"], retriever(q[\"question\"])) for q in questions]",
+      "bug_lines": [
+        19
+      ],
+      "reason": "the client is built inside a function that runs once per request, so every call opens a new connection",
+      "reply": "LINES: 28\nREASON: next() function is not needed here as response.content is an iterable.\nCONFIDENCE: high",
+      "seconds": 2.9,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        28
+      ]
+    },
+    {
+      "id": "audit-r3-no-error-handling",
+      "source": "llm-code-audit rule R3",
+      "code": "\"\"\"Grade a batch of generated answers with an LLM judge.\"\"\"\nimport os\n\nimport anthropic\n\nMODEL = \"claude-sonnet-4-5\"\nCLIENT = anthropic.Anthropic(api_key=os.environ[\"ANTHROPIC_API_KEY\"])\n\nRUBRIC = \"\"\"Reply with exactly one word, CORRECT or WRONG.\n\nAnswer: {answer}\nExpected: {expected}\"\"\"\n\n\ndef grade_one(answer_text, expected):\n    response = CLIENT.messages.create(\n        model=MODEL,\n        max_tokens=10,\n        messages=[{\"role\": \"user\", \"content\": RUBRIC.format(\n            answer=answer_text, expected=expected)}],\n    )\n    verdict = next(b.text for b in response.content if b.type == \"text\")\n    return verdict.strip().upper() == \"CORRECT\"\n\n\ndef grade_all(pairs):\n    return [grade_one(a, e) for a, e in pairs]",
+      "bug_lines": [
+        16
+      ],
+      "reason": "a network call with no error handling takes the whole batch down when the API fails once",
+      "reply": "LINES: 9, 21\nREASON: Unescaped curly brackets in string formatting.\nCONFIDENCE: high",
+      "seconds": 2.7,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        9,
+        21
+      ]
+    },
+    {
+      "id": "toolkit-relative-lift-zero-control",
+      "source": "CLAUDE.md lessons learned 2026-04-28",
+      "code": "\"\"\"Experiment statistics. Deterministic, computed before anything is narrated.\"\"\"\nimport math\n\n\ndef conversion_rate(conversions, visitors):\n    if visitors == 0:\n        raise ValueError(\"no visitors in this arm\")\n    return conversions / visitors\n\n\ndef absolute_lift(control_rate, variant_rate):\n    return variant_rate - control_rate\n\n\ndef relative_lift(control_rate, variant_rate):\n    if control_rate == 0:\n        return 0.0\n    return (variant_rate - control_rate) / control_rate\n\n\ndef standard_error(rate, n):\n    return math.sqrt(rate * (1 - rate) / n)\n\n\ndef summarise(control, variant):\n    cr = conversion_rate(*control)\n    vr = conversion_rate(*variant)\n    return {\"absolute\": absolute_lift(cr, vr), \"relative\": relative_lift(cr, vr)}",
+      "bug_lines": [
+        17
+      ],
+      "reason": "a control rate of zero divides by zero, and the guard that was added returned 0 silently instead",
+      "reply": "LINES: 11, 16\nREASON: Incorrect return type for variant_rate in absolute_lift.\nCONFIDENCE: Medium",
+      "seconds": 2.8,
+      "fmt": true,
+      "overlap": false,
+      "exact": false,
+      "precision": 0.0,
+      "restrained": true,
+      "said": [
+        11,
+        16
+      ]
+    }
+  ]
+}
